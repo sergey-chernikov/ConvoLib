@@ -81,7 +81,7 @@ namespace convo {
          queue_.push_back(v);
       }
 
-      std::pair<std::shared_ptr<InData>, Callback> pop();
+      std::vector<std::pair<std::shared_ptr<InData>, Callback>> batch();
 
       void wait()
       {
@@ -93,7 +93,7 @@ namespace convo {
       explicit WorkerQueue(unsigned nbInst) : nbInstances_{ nbInst } {}
       virtual void stop();
       virtual void doProcess(const std::shared_ptr<Worker>&
-         , const std::shared_ptr<InData>&, const Callback&);
+         , const std::vector<std::pair<std::shared_ptr<InData>, Callback>>&);
 
    protected:
       std::deque<std::pair<std::shared_ptr<InData>, Callback>> queue_;
@@ -113,13 +113,13 @@ namespace convo {
    {
    public:
       virtual ~Worker() { cancel(); }
-      virtual std::vector<std::shared_ptr<OutData>> process(const std::shared_ptr<InData>&) = 0;
+      virtual std::vector<std::shared_ptr<OutData>> process(const std::vector<std::shared_ptr<InData>>&) = 0;
 
       virtual void cancel() { isRunning_ = false; }
       bool isRunning() const { return isRunning_; }
       virtual bool isReady() const { return true; }
       virtual void setQueue(WorkerQueue* q) { queue_ = q; }
-      virtual void pushBack(const std::shared_ptr<InData>&, const Callback&);
+      virtual void pushBack(const std::pair<std::shared_ptr<InData>, Callback>&);
 
    protected:
       std::atomic_bool  isRunning_{ true };
@@ -140,16 +140,18 @@ namespace convo {
       WorkerImpl(const Handlers& handlers)
          : handlers_(handlers) {}
 
-      std::vector<std::shared_ptr<OutData>> process(const std::shared_ptr<InData>& inData) override
+      std::vector<std::shared_ptr<OutData>> process(const std::vector<std::shared_ptr<InData>>& batch) override
       {
          std::vector<std::shared_ptr<OutData>> result;
-         for (const auto& handler : handlers_) {
-            if (!isRunning()) {
-               return { nullptr };
-            }
-            const auto& outData = handler->process(inData);
-            if (!outData.empty()) {
-               result.insert(result.end(), outData.cbegin(), outData.cend());
+         for (const auto& inData : batch) {
+            for (const auto& handler : handlers_) {
+               if (!isRunning()) {
+                  return { nullptr };
+               }
+               const auto& outData = handler->process(inData);
+               if (!outData.empty()) {
+                  result.insert(result.end(), outData.cbegin(), outData.cend());
+               }
             }
          }
          return result;

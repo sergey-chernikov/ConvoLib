@@ -126,7 +126,7 @@ bool WorkerQueue::needsNewThread() const
 size_t WorkerQueue::nbPending() const
 {
 	size_t nb = 0;
-	const auto expireExec = WorkerClock::now() + procDelay_ / 2;
+	const auto expireExec = WorkerClock::now() + procDelay_;
 	{
 		std::unique_lock<std::mutex> dataLock(dataMutex_);
 		for (const auto& item : queue_) {
@@ -170,35 +170,52 @@ void WorkerQueue::stop()
 }
 
 void convo::WorkerQueue::doProcess(const std::shared_ptr<Worker>& w
-	, const std::shared_ptr<InData>& data, const Callback& cb)
+	, const std::vector<std::pair<std::shared_ptr<InData>, Callback>>& batch)
 {
+	std::vector<std::shared_ptr<InData>> inData;
+	inData.reserve(batch.size());
+	for (const auto& data : batch) {
+		inData.push_back(data.first);
+   }
 	try {
-		const auto& outResult = w->process(data);
+		const auto& outResult = w->process(inData);
 		if (outResult.empty()) {
-			return w->pushBack(data, cb);
+			for (const auto& data : batch) {
+				w->pushBack(data);
+			}
+			return;
 		}
-		bool retry = false;
-		for (const auto& outData : outResult) {
-			if (!outData) { continue; }
-			else if (cb) {
-				if (cb(outData) == ProcessingResult::Retry) {
-					retry = true;
+		if (outResult.size() == batch.size()) {
+			for (int i = 0; i < outResult.size(); ++i) {
+				const auto& [in, cb] = batch.at(i);
+				if (!cb) { continue; }
+				if (cb(outResult.at(i)) == ProcessingResult::Retry) {
+					w->pushBack({ in, cb });
+				}
+			}
+		} else {
+			for (const auto& [in, cb] : batch) {
+				if (!cb) { continue; }
+				for (const auto& outData : outResult) {
+					if (cb(outData) == ProcessingResult::Retry) {
+						w->pushBack({ in, cb });
+						break;
+					}
 				}
 			}
 		}
-		if (retry) {
-			w->pushBack(data, cb);
-		}
 	} catch (...) {
-		if (cb) {
-			(void)cb(nullptr);
+		for (const auto& [in, cb] : batch) {
+			if (cb) {
+				(void)cb(nullptr);
+			}
 		}
 	}
 }
 
-std::pair<std::shared_ptr<InData>, Callback> WorkerQueue::pop()
+std::vector<std::pair<std::shared_ptr<InData>, Callback>> WorkerQueue::batch()
 {
-	std::pair<std::shared_ptr<InData>, Callback> data;
+	std::vector<std::pair<std::shared_ptr<InData>, Callback>> result;
 	const auto& now = WorkerClock::now();
 	{
 		std::unique_lock<std::mutex> dataLock(dataMutex_);
@@ -207,13 +224,12 @@ std::pair<std::shared_ptr<InData>, Callback> WorkerQueue::pop()
 			if (it->first && (it->first->execAfter > now)) {
 				it++;
 			} else {
-				data = *it;
+				result.push_back(*it);
 				it = queue_.erase(it);
-				break;
 			}
 		}
 	}
-	return data;
+	return result;
 }
 
 #include <iostream>
@@ -257,16 +273,14 @@ void WorkerQueue::newThread(const std::shared_ptr<InData>& inData)
 				std::this_thread::sleep_for(std::chrono::milliseconds{ 10 });
 				continue;
 			}
-			const auto& data = pop();
-			if (!data.first) {
-				continue;
-			}
+			const auto& inData = batch();
+			if (inData.empty()) { continue; }
 			if (!worker->isRunning()) {
 				break;
 			}
-			nbProcessing_++;
-			doProcess(worker, data.first, data.second);
-			nbProcessing_--;
+			nbProcessing_ += inData.size();
+			doProcess(worker, inData);
+			nbProcessing_ -= inData.size();
 			if (empty() && (nbProcessing_ < 2) && (threads_.size() > 1)) {
 				worker->cancel();
 			}
@@ -295,10 +309,10 @@ void WorkerQueue::stopUnusedThreads()
 }
 
 
-void Worker::pushBack(const std::shared_ptr<InData>& in, const Callback& cb)
+void Worker::pushBack(const std::pair<std::shared_ptr<InData>, Callback>& pair)
 {
 	if (!queue_) {
 		throw std::runtime_error("no queue set");
 	}
-	queue_.load()->push({ in, cb });
+	queue_.load()->push(pair);
 }
