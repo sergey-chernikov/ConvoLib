@@ -118,6 +118,7 @@ namespace convo {
          bool pushFill(Envelope &) override;
 
          void joinThread() override;
+         bool running() const { return running_.load(); }
 
       private:
          void process();
