@@ -226,6 +226,27 @@ QuerySQL& QuerySQL::where(const ColumnId& col)
    return column(col);
 }
 
+static std::string sqlType(ColumnType ct, size_t maxLen)
+{
+   switch (ct) {
+   case ColumnType::Integer:
+   case ColumnType::Unsigned:
+      return "INTEGER";
+   case ColumnType::BigInt:
+   case ColumnType::BigUnsigned:
+      return "BIGINT";
+   case ColumnType::Float:    return "FLOAT";
+   case ColumnType::Double:   return "DOUBLE";
+   case ColumnType::String:
+      if (maxLen && (maxLen != SIZE_MAX)) {
+         return std::format("VARCHAR({})", maxLen);
+      } else { return "TEXT"; }
+   case ColumnType::BLOB:     return "BLOB";
+   case ColumnType::Boolean:  return "BOOLEAN";
+   default: throw Error(std::format("unknown type {}", (int)ct));
+   }
+}
+
 QuerySQL& QuerySQL::isTrue()
 {
    if (!whereStarted_) {
@@ -238,8 +259,9 @@ QuerySQL& QuerySQL::isTrue()
    auto table = (itTable == tables_.end()) ? nullptr : itTable->second;
    if (table) {
       const auto col = table->columns().at(table->findColIndex(currentCol_.column()));
-      if (col.type() != "Bool") {
-         throw error::Syntax(currentCol_() + " should be boolean, but it's " + std::string{ col.type() });
+      if (col.type() != ColumnType::Boolean) {
+         throw error::Syntax(std::format("{} should be boolean, but it's {}"
+            , currentCol_(), sqlType(col.type(), col.maxLength())));
       }
    }
    currentCol_.clear();
@@ -341,9 +363,8 @@ QuerySQL& QuerySQL::compare(const Type& value, const std::string& op, bool isNum
          throw error::SQLSelectValidation("[compare] unknown column " + currentCol_());
       }
       const auto col = table->columns().at(colIndex);
-      if ((col.type() == "String") || (col.type() == "BLOB")) {
-         throw error::Syntax("can't compare non-numeric type " + std::string{ col.type() }
-            + " by " + op);
+      if ((col.type() == ColumnType::String) || (col.type() == ColumnType::BLOB)) {
+         throw error::Syntax("can't compare non-numeric type by " + op);
       }
    }
    const auto& bindName = setBindVal({ currentCol_, value}, table);
@@ -745,35 +766,6 @@ QuerySQL& QuerySQL::Delete()
    return *this;
 }
 
-static std::string sqlType(const std::string_view& t)
-{
-   auto type = std::string{ t };
-   std::transform(type.cbegin(), type.cend(), type.begin()
-      , [](unsigned char c) { return std::tolower(c); });
-   if ((type == "int") || (type == "integer") || (type == "uint")) {
-      return "INTEGER";
-   }
-   if ((type == "bigint") || (type == "biguint")) {
-      return "BIGINT";
-   }
-   if (type == "float") {
-      return "FLOAT";
-   }
-   if (type == "double") {
-      return "DOUBLE";
-   }
-   if ((type == "string") || (type == "text")) {
-      return "TEXT";
-   }
-   if (type == "blob") {
-      return "BLOB";
-   }
-   if (type == "bool") {
-      return "BOOLEAN";
-   }
-   return std::string{ t };
-}
-
 void QuerySQL::create(const std::string& op)
 {
    if (tables_.empty()) {
@@ -796,7 +788,7 @@ void QuerySQL::createTable(const std::shared_ptr<Table>& t, const std::string& o
    }
    query_ = op + " " + std::string{ t->name() } + " (";
    for (const auto& col : t->columns()) {
-      query_ += std::string{ col.name() } + " " + sqlType(col.type());
+      query_ += std::string{ col.name() } + " " + sqlType(col.type(), col.maxLength());
       if (col.has(Prop::Primary)) {
          query_ += " PRIMARY KEY";
       }
@@ -829,33 +821,64 @@ void QuerySQL::drop()
    query_ = "DROP TABLE " + std::string{ tables_.cbegin()->first };
 }
 
-
-std::pair<int, std::shared_ptr<Table>> Engine::findColumn(const ColumnId& column, const Tables& tables)
+Query::TableColumns QuerySQL::tableColumns(const ColumnId& col) const
 {
-   int colIndex = -1;
-   std::shared_ptr<Table> table;
-   if (column.table().empty() && (tables.size() == 1)) {
-      table = tables.cbegin()->second;
-      if (table) {
-         colIndex = table->findColIndex(column.column());
+   if (tableColumns_.empty() && col.empty() && !columns_.empty()) {
+      tableColumns_.resize(columns_.size());
+      for (int i = 0; i < columns_.size(); i++) {
+         const auto& colId = columns_.at(i);
+         tableColumns_[i].colId = colId;
+
+         int colIndex = INT_MAX;
+         std::shared_ptr<Table> table;
+         if (colId.table().empty() && (tables().size() == 1)) {
+            table = tables().cbegin()->second;
+            if (table) {
+               colIndex = table->findColIndex(colId.column());
+            }
+         } else {
+            const auto& itTable = tables().find(colId.table());
+            if (itTable == tables().end()) {
+               throw Error("table " + colId.table() + " not found");
+            }
+            colIndex = itTable->second->findColIndex(colId.column());
+            table = itTable->second;
+         }
+         if (table && (colIndex >= 0) && (colIndex < table->columns().size())) {
+            tableColumns_[i].column = table->columns().at(colIndex);
+         }
       }
+   }
+   if (col.empty()) {
+      return tableColumns_;
    }
    else {
-      const auto& itTable = tables.find(column.table());
-      if (itTable == tables.end()) {
-         throw Error("table " + column.table() + " not found");
+      const auto& itCache = bindCache_.find(col());
+      if (itCache == bindCache_.cend()) {
+         TableColumn result{ .colId = col };
+         for (const auto& tbl : tables()) {
+            const auto& columns = tbl.second->columns();
+            const auto& it = std::find_if(columns.cbegin(), columns.cend(), [col
+               , tname = tbl.first](const convo::db::Column& tc)
+            {
+               const std::string colName{ tc.name() };
+               if (col.table().empty()) { return (colName == col.column()); }
+               return (colName == col.column()) && (col.table() == tname);
+            });
+            if (it != columns.cend()) {
+               result.column = *it;
+               bindCache_[col()] = result.column;
+               return { result };
+            }
+         }
+         bindCache_[col()] = {};
       }
-      colIndex = itTable->second->findColIndex(column.column());
-      table = itTable->second;
+      else {
+         if (itCache->second.empty()) { return {}; }
+         return { TableColumn{ .colId = col, .column = itCache->second } };
+      }
    }
-   if ((colIndex < 0) || !table) {
-      throw Error("column " + column() + " not found");
-   }
-   if ((colIndex != INT_MAX) && (colIndex >= table->columns().size())) {
-      throw Error("invalid " + std::string{ table->name() } + " column index "
-         + std::to_string(colIndex));
-   }
-   return { colIndex, table };
+   return {};
 }
 
 

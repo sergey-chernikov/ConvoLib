@@ -35,7 +35,7 @@ namespace convo {
       protected:
          bool bind(const Query*, sqlite3_stmt*);
          bool prepare(const Query*, sqlite3_stmt**);
-         static ser::Struct getRow(sqlite3_stmt*, const Columns&, const Tables&);
+         static ser::Struct getRow(sqlite3_stmt*, const Query*);
          static ser::Type getValue(sqlite3_stmt*, int idx, const Column&);
 
       private:

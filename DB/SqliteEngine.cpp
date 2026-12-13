@@ -101,7 +101,8 @@ bool SqliteEngine::execute(const std::string& query)
       lastError_ = "DB is not open";
       return false;
    }
-   if (sqlite3_exec(db_, query.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK) {
+   const auto rc = sqlite3_exec(db_, query.c_str(), nullptr, nullptr, nullptr);
+   if (rc == SQLITE_OK) {
       lastError_.clear();
       return true;
    }
@@ -111,8 +112,7 @@ bool SqliteEngine::execute(const std::string& query)
 
 Data SqliteEngine::fetch(const Query* query)
 {
-   const auto& columns = query->columns();
-   if (columns.empty()) {
+   if (!query || !query->fetchable() || query->columns().empty()) {
       throw Error("nothing to fetch");
    }
    const auto& itStmt = fetchStmts_.find(query->text());
@@ -122,13 +122,13 @@ Data SqliteEngine::fetch(const Query* query)
    Data result{};
    int rc = 0;
    while ((rc = sqlite3_step(itStmt->second)) == SQLITE_ROW) {
-      auto row = getRow(itStmt->second, columns, query->tables());
+      auto row = getRow(itStmt->second, query);
       switch (query->filter(row)) {
       case Query::FilterResult::pass:
+      case Query::FilterResult::aggregate:   //just append for now
          result.push_back(row);
          break;
       case Query::FilterResult::ignore:
-      case Query::FilterResult::aggregate:
          break;
       }
    }
@@ -137,19 +137,15 @@ Data SqliteEngine::fetch(const Query* query)
    return result;
 }
 
-convo::ser::Struct SqliteEngine::getRow(sqlite3_stmt* stmt, const Columns& columns
-   , const Tables& tables)
+convo::ser::Struct SqliteEngine::getRow(sqlite3_stmt* stmt, const Query* query)
 {
    convo::ser::Struct result;
-   for (int index = 0; index < columns.size(); ++index) {
-      const auto column = columns.at(index);
-      auto [colIndex, table] = findColumn(column, tables);
-      if (colIndex == INT_MAX) {
-         colIndex = 0;
-      }
-      const auto& col = column.column();
-      const auto& val = getValue(stmt, index, table->columns().at(colIndex));
-      result.push_back({ col, val });
+   const auto& tableCols = query->tableColumns();
+   result.reserve(tableCols.size());
+   int idx = 0;
+   for (const auto& tc : tableCols) {
+      const auto& val = getValue(stmt, idx++, tc.column);
+      result.push_back({ tc.colId.column(), val});
    }
    return result;
 }
@@ -157,36 +153,39 @@ convo::ser::Struct SqliteEngine::getRow(sqlite3_stmt* stmt, const Columns& colum
 convo::ser::Type SqliteEngine::getValue(sqlite3_stmt* stmt, int idx, const Column& col)
 {
    convo::ser::Type result{};
-   auto colType = std::string{ col.type() };
-   std::transform(colType.cbegin(), colType.cend(), colType.begin()
-      , [](unsigned char c) { return std::tolower(c); });
-   if ((colType == "int") || (colType == "integer")) {
+   switch (col.type()) {
+   case ColumnType::Integer:
       result = sqlite3_column_int(stmt, idx);
-   }
-   else if (colType == "uint") {
+      break;
+   case ColumnType::Unsigned:
       result = (uint32_t)sqlite3_column_int(stmt, idx);
-   }
-   else if (colType == "bool") {
+      break;
+   case ColumnType::Boolean:
       result = (bool)sqlite3_column_int(stmt, idx);
-   }
-   else if (colType == "bigint") {
+      break;
+   case ColumnType::BigInt:
       result = (int64_t)sqlite3_column_int64(stmt, idx);
-   }
-   else if (colType == "biguint") {
+      break;
+   case ColumnType::BigUnsigned:
       result = (uint64_t)sqlite3_column_int64(stmt, idx);
-   }
-   else if (colType == "float") {
+      break;
+   case ColumnType::Float:
       result = (float)sqlite3_column_double(stmt, idx);
-   }
-   else if (colType == "double") {
+      break;
+   case ColumnType::Double:
       result = sqlite3_column_double(stmt, idx);
-   }
-   else if ((colType == "string") || (colType == "text") || (colType.find("varchar(") == 0)) {
+      break;
+   case ColumnType::String: {
       const auto str = sqlite3_column_text(stmt, idx);
       const int len = sqlite3_column_bytes(stmt, idx);
+      if (col.maxLength() && (len > col.maxLength())) {
+         throw Error(std::format("column #{} ({}) storage length {} exceeds "
+            "maximum allowed {}", idx, std::string{col.name()}, len, col.maxLength()));
+      }
       result = std::string((const char*)str, len);
    }
-   else if (colType == "blob") {
+                        break;
+   case ColumnType::BLOB: {
       auto blob = (uint8_t const*)sqlite3_column_blob(stmt, idx);
       int len = sqlite3_column_bytes(stmt, idx);
 #if BUILD_ARMORY
@@ -195,8 +194,9 @@ convo::ser::Type SqliteEngine::getValue(sqlite3_stmt* stmt, int idx, const Colum
       result = std::string((char*)blob, len);
 #endif
    }
-   else {
-      throw Error("unknown type " + std::string{ col.type() });
+                        break;
+   default:
+      throw Error(std::format("unknown type {}", (int)col.type()));
    }
    return result;
 }
@@ -217,126 +217,122 @@ bool SqliteEngine::bind(const Query* query, sqlite3_stmt* stmt)
    }
    int bindIndex = 0;
    for (const auto& bindVal : bindVals) { //TODO: get proper table based on ColumnId's ::table()
-      auto [colIdx, table] = findColumn(bindVal.second.first, query->tables());
-      if (!table || (colIdx < 0)) {
-         throw Error("unknown bind column " + bindVal.first + " in " +
-            (table ? std::string{ table->name() } : "<null>"));
+      const auto& tableCols = query->tableColumns(bindVal.second.first);
+      if (tableCols.empty()) {
+         throw Error("unknown bind column " + bindVal.second.first.id());
       }
       const auto& bindName = ":" + bindVal.first;
       bindIndex = sqlite3_bind_parameter_index(stmt, bindName.c_str());
       if (!bindIndex) {
          throw Error("can't obtain index for bind param " + bindName);
       }
-      auto colType = table->columns().at(colIdx).type();
-      std::transform(colType.cbegin(), colType.cend(), colType.begin()
-         , [](unsigned char c) { return std::tolower(c); });
       int rc = SQLITE_NOTFOUND;
       try {
-         if ((colType == "int") || (colType == "integer")) {
+         const auto& col = tableCols.cbegin()->column;
+         switch (col.type()) {
+         case ColumnType::Integer: {
             int value = 0;
             if (std::holds_alternative<uint32_t>(bindVal.second.second)) {
                value = (int)std::get<uint32_t>(bindVal.second.second);
-            }
-            else {
+            } else {
                value = std::get<int>(bindVal.second.second);
             }
             rc = sqlite3_bind_int(stmt, bindIndex, value);
-         }
-         else if (colType == "uint") {
+         }  break;
+
+         case ColumnType::Unsigned: {
             unsigned value = 0;
             if (std::holds_alternative<uint32_t>(bindVal.second.second)) {
                value = std::get<uint32_t>(bindVal.second.second);
-            }
-            else if (std::holds_alternative<unsigned>(bindVal.second.second)) {
+            } else if (std::holds_alternative<unsigned>(bindVal.second.second)) {
                value = std::get<unsigned>(bindVal.second.second);
-            }
-            else {
+            } else {
                value = std::get<int>(bindVal.second.second);
             }
             rc = sqlite3_bind_int(stmt, bindIndex, (int)value);
-         }
-         else if (colType == "bool") {
+         }  break;
+
+         case ColumnType::Boolean: {
             bool value = false;
             if (std::holds_alternative<bool>(bindVal.second.second)) {
                value = std::get<bool>(bindVal.second.second);
-            }
-            else {
+            } else {
                value = (bool)std::get<int>(bindVal.second.second);
             }
             rc = sqlite3_bind_int(stmt, bindIndex, (int)value);
-         }
-         else if ((colType == "string") || (colType == "text") || (colType.find("varchar(") == 0)) {
+         }  break;
+
+         case ColumnType::String: {
             const auto& str = std::get<std::string>(bindVal.second.second);
-            rc = sqlite3_bind_text(stmt, bindIndex, str.c_str(), int(str.size()), SQLITE_TRANSIENT);
-         }
-         else if (colType == "bigint") {
+            const int len = (col.maxLength() && (col.maxLength() != SIZE_MAX)) ?
+               std::max(col.maxLength(), str.size()) : str.size();
+            rc = sqlite3_bind_text(stmt, bindIndex, str.c_str(), len, SQLITE_TRANSIENT);
+         }  break;
+
+         case ColumnType::BigInt: {
             sqlite3_int64 value = 0;
             if (std::holds_alternative<int64_t>(bindVal.second.second)) {
                value = std::get<int64_t>(bindVal.second.second);
-            }
-            else if (std::holds_alternative<uint64_t>(bindVal.second.second)) {
+            } else if (std::holds_alternative<uint64_t>(bindVal.second.second)) {
                value = (sqlite3_int64)std::get<uint64_t>(bindVal.second.second);
-            }
-            else {
+            } else {
                value = std::get<int>(bindVal.second.second);
             }
             rc = sqlite3_bind_int64(stmt, bindIndex, value);
-         }
-         else if (colType == "biguint") {
+         }  break;
+
+         case ColumnType::BigUnsigned: {
             sqlite3_int64 value = 0;
             if (std::holds_alternative<uint64_t>(bindVal.second.second)) {
                value = std::get<uint64_t>(bindVal.second.second);
-            }
-            else if (std::holds_alternative<int64_t>(bindVal.second.second)) {
+            } else if (std::holds_alternative<int64_t>(bindVal.second.second)) {
                value = (sqlite3_int64)std::get<int64_t>(bindVal.second.second);
-            }
-            else {
+            } else {
                value = (sqlite3_int64)std::get<int>(bindVal.second.second);
             }
             rc = sqlite3_bind_int64(stmt, bindIndex, value);
-         }
-         else if (colType == "float") {
+         }  break;
+
+         case ColumnType::Float: {
             if (std::holds_alternative<float>(bindVal.second.second)) {
                rc = sqlite3_bind_double(stmt, bindIndex, std::get<float>(bindVal.second.second));
-            }
-            else if (std::holds_alternative<int>(bindVal.second.second)) {
+            } else if (std::holds_alternative<int>(bindVal.second.second)) {
                rc = sqlite3_bind_double(stmt, bindIndex, std::get<int>(bindVal.second.second));
-            }
-            else {
+            } else {
                rc = sqlite3_bind_double(stmt, bindIndex, std::get<double>(bindVal.second.second));
             }
-         }
-         else if (colType == "double") {
+         }  break;
+
+         case ColumnType::Double: {
             if (std::holds_alternative<float>(bindVal.second.second)) {
                rc = sqlite3_bind_double(stmt, bindIndex, std::get<float>(bindVal.second.second));
-            }
-            else if (std::holds_alternative<int>(bindVal.second.second)) {
+            } else if (std::holds_alternative<int>(bindVal.second.second)) {
                rc = sqlite3_bind_double(stmt, bindIndex, std::get<int>(bindVal.second.second));
-            }
-            else {
+            } else {
                rc = sqlite3_bind_double(stmt, bindIndex, std::get<double>(bindVal.second.second));
             }
-         }
-         else if (colType == "blob") {
+         }  break;
+
+         case ColumnType::BLOB: {
 #if BUILD_ARMORY
             const auto& blob = std::get<BinaryData>(bindVal.second.second);
             rc = sqlite3_bind_blob(stmt, bindIndex, blob.getPtr(), (int)blob.getSize(), SQLITE_TRANSIENT);
 #else
             const auto& blob = std::get<convo::ser::BinaryData>(bindVal.second.second);
-            rc = sqlite3_bind_blob(stmt, bindIndex, (char *)blob.data(), (int)blob.size(), SQLITE_TRANSIENT);
+            rc = sqlite3_bind_blob(stmt, bindIndex, (char*)blob.data(), (int)blob.size(), SQLITE_TRANSIENT);
 #endif
-         }
-         else {
-            throw Error("unknown column type " + std::string{ table->columns().at(colIdx).type() }
-               + " in " + std::string{ table->name() });
+         }  break;
+
+         default: throw Error(std::format("[SQLite] unknown column type {} in {}"
+            , (int)col.type(), tableCols.begin()->colId.id()));
          }
       }
       catch (const std::exception& e) {
-         throw Error("failed to bind " + colType + " to " + bindName + " ("
-            + std::to_string(bindIndex) + "): " + e.what());
+         throw Error("[SQLite] failed to bind to " + bindName +
+            " (#" + std::to_string(bindIndex) + "): " + e.what());
       }
       if (rc != SQLITE_OK) {
-         throw Error("[SQLite] failed to bind " + colType + " to " + bindName + " ("
+         throw Error("[SQLite] failed to bind to " + bindName + " ("
             + std::to_string(bindIndex) + "): " + std::to_string(rc) + " "
             + sqlite3_errmsg(db_));
       }

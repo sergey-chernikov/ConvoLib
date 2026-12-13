@@ -223,11 +223,25 @@ namespace convo {
          AutoIncrement
       };
 
+      enum class ColumnType : uint8_t
+      {
+         Unset = 0,
+         Boolean,
+         Integer,
+         Unsigned,
+         BigInt,
+         BigUnsigned,
+         Float,
+         Double,
+         String,
+         BLOB,
+      };
+
       class Column
       {
       public:
          Column() : name_{}, type_{}, flags_{} {}
-         Column(const std::string_view& name, const std::string& type, const std::set<Prop>& flags = {})
+         Column(const std::string_view& name, ColumnType type, const std::set<Prop>& flags = {})
             : name_(name), type_(type), flags_(flags) {}
          Column& operator=(const Column& c)
          {
@@ -237,9 +251,9 @@ namespace convo {
             return *this;
          }
          std::string_view name() const { return name_; }
-         std::string type() const { return type_; }
+         ColumnType type() const { return type_; }
          bool has(Prop p) const { return (flags_.find(p) != flags_.end()); }
-         bool empty() const { return (type_.empty() || name_.empty()); }
+         bool empty() const { return ((type_ == ColumnType::Unset) || name_.empty()); }
          size_t maxLength() const { return maxLength_; }
 
       protected:
@@ -247,7 +261,7 @@ namespace convo {
 
       private:
          std::string_view name_;
-         std::string type_;
+         ColumnType type_;
          std::set<Prop> flags_;
       };
 
@@ -256,7 +270,7 @@ namespace convo {
          {
          public:
             Int(const std::string_view& name, const std::set<Prop>& flags = {})
-               : Column(name, "Int", flags)
+               : Column(name, ColumnType::Integer, flags)
             { maxLength_ = sizeof(int); }
          };
 
@@ -264,7 +278,7 @@ namespace convo {
          {
          public:
             UInt(const std::string_view& name, const std::set<Prop>& flags = {})
-               : Column(name, "UInt", flags)
+               : Column(name, ColumnType::Unsigned, flags)
             { maxLength_ = sizeof(unsigned); }
          };
 
@@ -272,7 +286,7 @@ namespace convo {
          {
          public:
             BigInt(const std::string_view& name, const std::set<Prop>& flags = {})
-               : Column(name, "BigInt", flags)
+               : Column(name, ColumnType::BigInt, flags)
             { maxLength_ = sizeof(long long); }
          };
 
@@ -280,7 +294,7 @@ namespace convo {
          {
          public:
             Bool(const std::string_view& name, const std::set<Prop>& flags = {})
-               : Column(name, "Bool", flags)
+               : Column(name, ColumnType::Boolean, flags)
             { maxLength_ = sizeof(bool); }
          };
 
@@ -288,7 +302,7 @@ namespace convo {
          {
          public:
             Timestamp(const std::string_view& name, const std::set<Prop>& flags = {})
-               : Column(name, "BigUInt", flags)
+               : Column(name, ColumnType::BigUnsigned, flags)
             { maxLength_ = sizeof(unsigned long long); }
          };
 
@@ -296,7 +310,7 @@ namespace convo {
          {
          public:
             Float(const std::string_view& name, const std::set<Prop>& flags = {})
-               : Column(name, "Float", flags)
+               : Column(name, ColumnType::Float, flags)
             { maxLength_ = sizeof(float); }
          };
 
@@ -304,7 +318,7 @@ namespace convo {
          {
          public:
             Double(const std::string_view& name, const std::set<Prop>& flags = {})
-               : Column(name, "Double", flags)
+               : Column(name, ColumnType::Double, flags)
             { maxLength_ = sizeof(double); }
          };
 
@@ -312,14 +326,14 @@ namespace convo {
          {
          public:
             String(const std::string_view& name, const std::set<Prop>& flags = {})
-               : Column(name, "String", flags) {}
+               : Column(name, ColumnType::String, flags) {}
          };
 
          class VarChar : public Column
          {
          public:
             VarChar(const std::string_view& name, unsigned len, const std::set<Prop>& flags = {})
-               : Column(name, std::format("VARCHAR({})", len), flags)
+               : Column(name, ColumnType::String, flags)
             { maxLength_ = len; }
          };
 
@@ -327,7 +341,7 @@ namespace convo {
          {
          public:
             BLOB(const std::string_view& name, const std::set<Prop>& flags = {})
-               : Column(name, "BLOB", flags) {}
+               : Column(name, ColumnType::BLOB, flags) {}
          };
       }
 
@@ -434,9 +448,6 @@ namespace convo {
          virtual std::string lastError() const = 0;
          virtual std::unique_ptr<Lock> lock() = 0;
          virtual bool hasFeature(const Feature) const = 0;
-
-      protected:
-         static std::pair<int, std::shared_ptr<Table>> findColumn(const ColumnId&, const Tables&);
       };
 
       class SqlLock : public Lock
@@ -483,10 +494,17 @@ namespace convo {
       class Query
       {
       public:
+         struct TableColumn {
+            ColumnId colId;
+            Column   column;
+         };
+         using TableColumns = std::vector<TableColumn>;
+
          Query() = default;
          virtual std::string text() const = 0;
          virtual BindDataMap bindVals() const = 0;
          virtual Columns columns() const = 0;
+         virtual TableColumns tableColumns(const ColumnId& colId = {}) const = 0;
          virtual Tables tables() const = 0;
          virtual bool fetchable() const = 0;
 
@@ -604,6 +622,7 @@ namespace convo {
 
          BindDataMap bindVals() const override { return bindVals_; }
          Columns columns() const override { return columns_; }
+         TableColumns tableColumns(const ColumnId& colId = {}) const override;
          Tables tables() const override { return tables_; }
 
       protected:
@@ -623,6 +642,8 @@ namespace convo {
          std::string subQuery_;
          BindDataMap bindVals_{};
          Columns  columns_{};
+         mutable TableColumns tableColumns_;
+         mutable std::unordered_map<std::string, Column> bindCache_;
          ColumnId currentCol_{};
          std::unordered_map<std::string_view, std::unordered_map<std::string, std::string>> colAliases_;
          bool whereStarted_{ false };
