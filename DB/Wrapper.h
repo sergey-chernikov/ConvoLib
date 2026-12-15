@@ -167,42 +167,65 @@ namespace convo {
       bool has(const Columns&, const ColumnId&);
 
       template <typename T>
+      T get(const ser::Type& v)
+      {
+         if (std::holds_alternative<uint8_t>(v)) {
+            return static_cast<T>(std::get<uint8_t>(v));
+         } else if (std::holds_alternative<int32_t>(v)) {
+            return static_cast<T>(std::get<int32_t>(v));
+         } else if (std::holds_alternative<uint32_t>(v)) {
+            return static_cast<T>(std::get<uint32_t>(v));
+         } else if (std::holds_alternative<int16_t>(v)) {
+            return static_cast<T>(std::get<int16_t>(v));
+         } else if (std::holds_alternative<uint16_t>(v)) {
+            return static_cast<T>(std::get<uint16_t>(v));
+         } else if (std::is_same<T, bool>::value && std::holds_alternative<bool>(v)) {
+            return (T)std::get<bool>(v);
+         } else if (std::holds_alternative<int64_t>(v)) {
+            return static_cast<T>(std::get<int64_t>(v));
+         } else if (std::holds_alternative<uint64_t>(v)) {
+            return static_cast<T>(std::get<uint64_t>(v));
+         } else if ((std::is_same<T, float>::value || std::is_same<T, double>::value)
+            && std::holds_alternative<float>(v)) {
+            return static_cast<T>(std::get<float>(v));
+         } else if ((std::is_same<T, float>::value || std::is_same<T, double>::value)
+            && std::holds_alternative<double>(v)) {
+            return static_cast<T>(std::get<double>(v));
+         } else if (std::is_same<T, FixedDecimalValue>::value ||
+            std::is_same<T, ser::BinaryData>::value) {
+            return T{}; //unable to retrive compound type
+         } else {
+            throw Error("unknown type");
+         }
+         return T{};
+      }
+
+      template <typename T>
       T get(const DataMap& m, const ColumnId& key)
       {  //only ordinary types, complex ones are supported via partial specialization
          try {
             const auto& v = m.at(key);
-            if (std::holds_alternative<uint8_t>(v)) {
-               return static_cast<T>(std::get<uint8_t>(v));
-            } else if (std::holds_alternative<int32_t>(v)) {
-               return static_cast<T>(std::get<int32_t>(v));
-            } else if (std::holds_alternative<uint32_t>(v)) {
-               return static_cast<T>(std::get<uint32_t>(v));
-            } else if (std::holds_alternative<int16_t>(v)) {
-               return static_cast<T>(std::get<int16_t>(v));
-            } else if (std::holds_alternative<uint16_t>(v)) {
-               return static_cast<T>(std::get<uint16_t>(v));
-            } else if (std::is_same<T, bool>::value && std::holds_alternative<bool>(v)) {
-               return (T)std::get<bool>(v);
-            } else if (std::holds_alternative<int64_t>(v)) {
-               return static_cast<T>(std::get<int64_t>(v));
-            } else if (std::holds_alternative<uint64_t>(v)) {
-               return static_cast<T>(std::get<uint64_t>(v));
-            } else if ((std::is_same<T, float>::value || std::is_same<T, double>::value) && std::holds_alternative<float>(v)) {
-               return static_cast<T>(std::get<float>(v));
-            } else if ((std::is_same<T, float>::value || std::is_same<T, double>::value) && std::holds_alternative<double>(v)) {
-               return static_cast<T>(std::get<double>(v));
-            } else if (std::is_same<T, FixedDecimalValue>::value ||
-               std::is_same<T, ser::BinaryData>::value) {
-               return T{}; //unable to retrive compound type
-            }
-            else {
-               throw Error("unknown type");
-            }
+            return get<T>(v);
          }
          catch (const Error& e) {
             throw Error("get " + key() + " failure: " + e.what());
          }
          catch (const std::exception&) {}
+         return T{};
+      }
+
+      template <typename T>
+      T get(const ser::Struct& s, const ColumnId& key)
+      {  //only ordinary types, complex ones are supported via partial specialization
+         try {
+            for (const auto& v : s) {
+               if (v.first == key) {
+                  return get<T>(v.second);
+               }
+            }
+         } catch (const Error& e) {
+            throw Error("get " + key() + " failure: " + e.what());
+         } catch (const std::exception&) {}
          return T{};
       }
 
