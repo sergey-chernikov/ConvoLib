@@ -62,6 +62,17 @@ namespace convo {
                , const std::vector<std::string>& keys);
          };
 
+         struct ListTransactions : public BitcoinRPC
+         {
+            ListTransactions(const HostPort& rpc, unsigned skip = 0
+               , unsigned count = 9999);
+         };
+
+         struct SetLabel : public BitcoinRPC
+         {
+            SetLabel(const HostPort& rpc, const std::string& address
+               , const std::string& label);
+         };
 
          struct Wallet : public BitcoinRPC
          {
@@ -126,8 +137,7 @@ namespace convo {
          struct ImportAddress : public Wallet
          {
             ImportAddress(const HostPort& rpc, const std::string& wallet
-               , const std::string& addr, const std::string& label = {}
-            , bool p2sh = false, bool rescan = false);
+               , const std::string& addr, const std::string& label = {});
          };
 
          struct CreateRawTransaction : public Wallet

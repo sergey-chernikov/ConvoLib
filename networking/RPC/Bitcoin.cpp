@@ -106,10 +106,10 @@ AddressInfo::AddressInfo(const HostPort& rpc, const std::string& wallet
 }
 
 ImportAddress::ImportAddress(const HostPort& rpc, const std::string& wallet
-   , const std::string& addr, const std::string& label, bool p2sh, bool rescan)
+   , const std::string& addr, const std::string& label)
    : Wallet(rpc, "importaddress", wallet)
 {
-   body_["params"] = json::array({ addr, label, rescan, p2sh });
+   body_["params"] = json::array({ addr, label });
 }
 
 CreateRawTransaction::CreateRawTransaction(const HostPort& rpc, const std::string& wallet
@@ -189,4 +189,18 @@ CreateMultiSig::CreateMultiSig(const HostPort& rpc, unsigned nReqd
       jsonKeys.push_back(key);
    }
    body_["params"] = json::array({ nReqd, jsonKeys });
+}
+
+ListTransactions::ListTransactions(const HostPort& rpc, unsigned skip
+   , unsigned count)
+: BitcoinRPC(rpc, "listtransactions")
+{
+   body_["params"] = nlohmann::json::array({ "*", count, skip, true });
+}
+
+SetLabel::SetLabel(const HostPort& rpc, const std::string& address
+   , const std::string& label)
+   : BitcoinRPC(rpc, "setlabel")
+{
+   body_["params"] = nlohmann::json::array({ address, label });
 }
