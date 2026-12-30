@@ -92,10 +92,10 @@ AddressesByLabel::AddressesByLabel(const HostPort& rpc, const std::string& walle
 }
 
 NewAddress::NewAddress(const HostPort& rpc, const std::string& wallet
-   , const std::string& label)
+   , const std::string& type, const std::string& label)
    : Wallet(rpc, "getnewaddress", wallet)
 {
-   body_["params"] = json::array({ label, "bech32"});
+   body_["params"] = json::array({ label, type});
 }
 
 AddressInfo::AddressInfo(const HostPort& rpc, const std::string& wallet

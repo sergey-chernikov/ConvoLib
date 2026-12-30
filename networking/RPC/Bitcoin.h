@@ -125,7 +125,7 @@ namespace convo {
          struct NewAddress : public Wallet
          {
             NewAddress(const HostPort& rpc, const std::string& wallet
-               , const std::string& label = {});
+               , const std::string& type = "bech32", const std::string& label = {});
          };
 
          struct AddressInfo : public Wallet
