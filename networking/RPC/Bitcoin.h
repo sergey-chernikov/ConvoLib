@@ -153,10 +153,9 @@ namespace convo {
             , bool incWatching = false);
          };
 
-         struct DecodeRawTransaction : public Wallet
+         struct DecodeRawTransaction : public BitcoinRPC
          {
-            DecodeRawTransaction(const HostPort& rpc, const std::string& wallet
-               , const std::string& rawTX);
+            DecodeRawTransaction(const HostPort& rpc, const std::string&);
          };
 
          struct SignRawTransaction : public Wallet
@@ -168,7 +167,13 @@ namespace convo {
          struct GetTransaction : public Wallet
          {
             GetTransaction(const HostPort& rpc, const std::string& wallet
-               , const std::string& txHash, bool incWO = true);
+               , const std::string& txId, bool incWO = true);
+         };
+
+         struct GetRawTransaction : public BitcoinRPC
+         {
+            GetRawTransaction(const HostPort& rpc, const std::string& txId
+               , unsigned verbosity = 0);
          };
 
          struct ConvertToPSBT : public Wallet

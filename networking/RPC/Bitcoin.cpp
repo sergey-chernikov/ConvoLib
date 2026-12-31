@@ -130,11 +130,18 @@ FundRawTransaction::FundRawTransaction(const HostPort& rpc, const std::string& w
    body_["params"] = json::array({ rawTX, options });
 }
 
-DecodeRawTransaction::DecodeRawTransaction(const HostPort& rpc, const std::string& wallet
-   , const std::string& rawTX)
-   : Wallet(rpc, "decoderawtransaction", wallet)
+GetRawTransaction::GetRawTransaction(const HostPort& rpc, const std::string& txId
+   , unsigned verbosity)
+   : BitcoinRPC(rpc, "getrawtransaction")
 {
-   body_["params"] = json::array({ rawTX });
+   body_["params"] = json::array({ txId, verbosity });
+}
+
+DecodeRawTransaction::DecodeRawTransaction(const HostPort& rpc
+   , const std::string& rawTX)
+   : BitcoinRPC(rpc, "decoderawtransaction")
+{
+   body_["params"] = json::array({ rawTX }); //skip isWitness for now to allow heuristics to work
 }
 
 SignRawTransaction::SignRawTransaction(const HostPort& rpc, const std::string& wallet
