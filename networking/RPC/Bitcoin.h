@@ -158,6 +158,12 @@ namespace convo {
             DecodeRawTransaction(const HostPort& rpc, const std::string&);
          };
 
+         struct EstimateSmartFee : public BitcoinRPC
+         {
+            EstimateSmartFee(const HostPort& rpc, unsigned nbConf
+               , const std::string& mode = "unset");
+         };
+
          struct SignRawTransaction : public Wallet
          {
             SignRawTransaction(const HostPort& rpc, const std::string& wallet

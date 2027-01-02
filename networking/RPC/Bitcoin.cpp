@@ -112,6 +112,13 @@ ImportAddress::ImportAddress(const HostPort& rpc, const std::string& wallet
    body_["params"] = json::array({ addr, label });
 }
 
+EstimateSmartFee::EstimateSmartFee(const HostPort& rpc, unsigned nbConf
+   , const std::string& mode)
+   : BitcoinRPC(rpc, "estimatesmartfee")
+{
+   body_["params"] = json::array({ nbConf, mode });
+}
+
 CreateRawTransaction::CreateRawTransaction(const HostPort& rpc, const std::string& wallet
    , const json& outputs, const json& inputs)
    : Wallet(rpc, "createrawtransaction", wallet)
